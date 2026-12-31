@@ -36,7 +36,9 @@ export function assessCandidate(requirement, candidate, { requirePrice = !isComp
   if (candidate.compatibilityStatus === "incompatible") reasons.push(...(candidate.compatibilityNotes?.filter((note) => /불일치|부족|불가|불충족/.test(note)) || []), ...(candidate.compatibilityNotes?.length ? [] : ["앞에서 고른 부품과 호환되지 않음"]));
   if (candidate.compatibilityStatus === "incompatible" && !reasons.length) reasons.push(...candidate.compatibilityNotes);
   if (spec.specStatus === "unmet") reasons.push(...describeUnmet(spec.specChecks));
-  if (!reasons.length && !exact) {
+  // 규격서에 없어 앱이 보완한 품목은 앞에서 고른 부품과의 호환 확인이 기준이다.
+  const fitsSelectedParts = requirement.derivedFromCompatibility && candidate.compatibilityStatus === "compatible";
+  if (!reasons.length && !exact && !fitsSelectedParts) {
     if (spec.specCoverage == null || (isCompleteProduct(requirement) && !spec.specMet)) {
       if (keywordScore < minimumKeywordMatch(requirement)) reasons.push(`핵심 규격 일치도 부족 (${keywordScore}%)`);
     } else if (spec.specCoverage < MINIMUM_SPEC_COVERAGE) reasons.push(`상품 정보로 확인된 핵심 규격이 절반 미만: ${describeUnmet(spec.specChecks, "unknown").join(", ")}`);
@@ -60,7 +62,7 @@ export function rankCandidates(requirement, candidates = []) {
     -(candidate.specCoverage ?? candidate.keywordScore / 100),
     candidate.compatibilityStatus === "compatible" ? 0 : 1,
     candidate.specUnknown,
-    Number(candidate.unitPrice) || Infinity,
+    Number(candidate.unitPrice) * (candidate.unitsNeeded || 1) || Infinity,
   ];
   const compare = (left, right) => {
     const a = order(left);

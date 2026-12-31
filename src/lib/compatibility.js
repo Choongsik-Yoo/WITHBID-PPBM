@@ -63,7 +63,7 @@ function normalizedSocket(value) {
   const lga = text.match(/\bLGA\s*[- ]?(\d{3,4})\b/);
   if (lga) return `LGA${lga[1]}`;
   const amd = text.match(/\b(S?TR5|TRX40|WRX80|AM[345]|SP[356])\b/i);
-  return amd ? amd[1].toUpperCase() : null;
+  return amd ? amd[1].toUpperCase().replace(/^TR5$/, "STR5") : null;
 }
 
 function memoryType(value) {
@@ -106,7 +106,7 @@ function memoryEcc(value) {
 
 function dimmRegistration(value) {
   const text = String(value || "").toUpperCase();
-  if (/\b(?:RDIMM|REGISTERED|REG\.?\s*DIMM)\b/.test(text)) return "RDIMM";
+  if (/\b(?:RDIMM|REGISTERED|REG\.?\s*DIMM|REG)\b/.test(text)) return "RDIMM";
   if (/\b(?:UDIMM|UNBUFFERED)\b/.test(text)) return "UDIMM";
   return null;
 }
@@ -174,6 +174,7 @@ export function buildCompatibilityContext(selectedParts = [], specificationGroup
       category,
       model: part.model || part.matchedModel || null,
       specification: part.specification || null,
+      unitQuantity: Number(part.unitsNeeded || part.requirement?.unitQuantity) || 1,
       socket: normalizedSocket(text),
       memoryType: memoryType(text),
       formFactor: category === "MAINBOARD" ? formFactor(text) : null,
@@ -196,8 +197,10 @@ export function buildCompatibilityContext(selectedParts = [], specificationGroup
   const mainboardFormFactor = mainboard?.formFactor || null;
   const minimumPowerW = vga?.recommendedPowerW || null;
   const cpuMaximumPowerW = cpu?.maximumPowerW || null;
-  const gpuMaximumPowerW = vga?.maximumPowerW || null;
-  const estimatedMinimumPowerW = minimumPowerW || (cpuMaximumPowerW || gpuMaximumPowerW ? Math.ceil(((cpuMaximumPowerW || 0) + (gpuMaximumPowerW || 0) + 150) * 1.25 / 50) * 50 : null);
+  // 그래픽카드가 여러 장이면 권장 출력 한 장분이 아니라 장수만큼의 소비전력으로 계산한다.
+  const gpuCount = vga?.unitQuantity || 1;
+  const gpuMaximumPowerW = vga?.maximumPowerW ? vga.maximumPowerW * gpuCount : null;
+  const estimatedMinimumPowerW = (gpuCount === 1 && minimumPowerW) || (cpuMaximumPowerW || gpuMaximumPowerW ? Math.ceil(((cpuMaximumPowerW || 0) + (gpuMaximumPowerW || 0) + 150) * 1.25 / 50) * 50 : null);
   const summary = [
     cpuSocket ? `CPU 소켓 ${cpuSocket}` : null,
     mainboardSocket ? `메인보드 소켓 ${mainboardSocket}` : null,

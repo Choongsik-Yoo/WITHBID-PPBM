@@ -5,6 +5,10 @@ import { shoppingQueries } from "./spec-match.js";
 const HARDWARE_CATEGORIES = new Set(["CASE", "MAINBOARD", "CPU", "CPU 쿨러", "RAM", "M.2", "HDD", "POWER", "VGA"]);
 const ESSENTIAL_BOM_CATEGORIES = ["CASE", "MAINBOARD", "CPU", "CPU 쿨러", "RAM", "M.2", "POWER"];
 
+const PRODUCT_NUMBERS = /\d\s*(?:코어|CORE|GB|TB|GHZ|T?FLOPS)/i;
+const FREE_LINUX = /LINUX|리눅스|UBUNTU|우분투|ROCKY|DEBIAN/i;
+const PAID_OS = /WINDOWS|윈도우|RED\s*HAT|레드햇|RHEL|SUSE|구독|SUBSCRIPTION/i;
+
 function clean(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
@@ -37,6 +41,10 @@ function semanticClassification(requirement) {
   const text = clean(`${requirement.category || ""} ${requirement.condition || ""} ${requirement.evidence || ""}`);
   const hasOriginalProduct = explicitProductPattern(originalCategory).test(text);
   const explicitlyPricedService = /\d[\d,]*\s*원|별도\s*비용|서비스\s*단가|견적\s*항목/i.test(text);
+  // 보증 조건과 무료 소프트웨어 설치는 납품 조건이며 구매할 상품이 아니다.
+  if (/^(?:무상\s*)?(?:보증|하자|유지보수|A\/?S)/i.test(clean(requirement.category)) && !explicitlyPricedService) return { category:"보증 조건", priceRole:"non_price" };
+  const condition = clean(requirement.condition);
+  if (/CUDA|CUDNN|PYTORCH|TENSORFLOW|DOCKER|드라이버/i.test(condition) && /설치/.test(condition) && !PRODUCT_NUMBERS.test(condition) && !explicitlyPricedService) return { category:"소프트웨어 설치 조건", priceRole:"non_price" };
   const osOnly = /\b(?:UBUNTU|WINDOWS|LINUX|RED\s*HAT|ROCKY\s*LINUX)\b|운영체제/i.test(text)
     && !/\b(?:RTX|RADEON)\s*(?:PRO\s*)?\d{3,5}\b/i.test(text);
   if (osOnly && !hasOriginalProduct) return { category:"운영체제(O/S)", priceRole:"software" };
@@ -180,6 +188,16 @@ function selectionLabel(requirement) {
   return summary ? `${category} 규격 후보 (${summary})` : `${category} 호환 모델 확인 필요`;
 }
 
+export function refreshSearchFields(requirement) {
+  return { searchProfile:searchProfile(requirement), selectionLabel:selectionLabel(requirement) };
+}
+
+// 배포판이 무료인 Linux는 라이선스 비용이 없다.
+function freeOperatingSystem(requirement) {
+  if (canonicalComponentCategory(requirement) !== "운영체제(O/S)" || !FREE_LINUX.test(requirement.condition || "") || PAID_OS.test(`${requirement.condition || ""} ${requirement.evidence || ""}`)) return {};
+  return { bundledUnitPrice:0, bundledModel:specifiedModel(requirement) || "Linux (무료 배포판, 예: Ubuntu LTS)", bundledStatus:"무료 배포판 · 라이선스 0원, 설치 작업은 납품 조건" };
+}
+
 export function refineExtractedRequirements(extraction = {}) {
   const refined = [];
   for (const raw of extraction.requirements || []) {
@@ -193,6 +211,7 @@ export function refineExtractedRequirements(extraction = {}) {
           specifiedModel:model,
           searchProfile:searchProfile(split),
           selectionLabel:selectionLabel(split),
+          ...freeOperatingSystem(split),
         });
       }
     }

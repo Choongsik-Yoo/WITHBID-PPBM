@@ -15,9 +15,25 @@ export function responseText(payload) {
   throw new Error("OpenAI 응답에서 분석 결과를 찾지 못했습니다.");
 }
 
+// 견적 한 건에 실제로 쓴 토큰과 웹 검색 횟수를 모은다. 금액은 OpenAI 요금표가 바뀌므로 계산하지 않는다.
+function recordUsage(settings, model, payload) {
+  settings.onUsage?.({ model, inputTokens:payload.usage?.input_tokens || 0, cachedTokens:payload.usage?.input_tokens_details?.cached_tokens || 0, outputTokens:payload.usage?.output_tokens || 0, webSearches:(payload.output || []).filter((item) => item.type === "web_search_call").length });
+}
+
+export function summarizeUsage(records = []) {
+  const models = {};
+  for (const record of records) {
+    const total = models[record.model] ||= { calls:0, inputTokens:0, cachedTokens:0, outputTokens:0, webSearches:0 };
+    total.calls += 1;
+    for (const key of ["inputTokens", "cachedTokens", "outputTokens", "webSearches"]) total[key] += record[key];
+  }
+  return models;
+}
+
 async function call({ settings, model, instructions, input, schema, fetchImpl = fetch }) {
   const response = await fetchImpl("https://api.openai.com/v1/responses", { method:"POST", headers:{ Authorization:`Bearer ${settings.apiKey}`, "Content-Type":"application/json" }, body:JSON.stringify({ model, reasoning:{ effort:"medium" }, instructions, input, store:false, text:{ format:{ type:"json_schema", name:schema.name, strict:true, schema:schema.value } } }) });
   const payload = await response.json().catch(() => ({}));
+  recordUsage(settings, model, payload);
   if (!response.ok) throw new Error(payload.error?.message || `OpenAI API 오류 (${response.status})`);
   return JSON.parse(responseText(payload));
 }
@@ -109,6 +125,8 @@ const externalPriceInstructions=`한국 PC 부품 가격 조사자다. 자사 �
 exactModel이 있으면 정확 모델을 가장 먼저 찾는다. 그다음 requiredSpecs를 채우는 상품을 서로 다른 모델로 최대 5개까지 반환한다. "이상" 조건은 더 높은 규격도 충족한다. 예: 512GB 이상에는 1TB, 600W 브론즈 이상에는 700W 골드가 맞고 500GB는 맞지 않는다. 조건을 모두 채우는 상품이 없으면 가장 가까운 상품을 그대로 반환하고 규격을 바꿔 적지 않는다.
 attributes에는 requiredSpecs의 name을 그대로 쓰고, value에는 상품 페이지에 적힌 실제 값을 단위까지 적는다. 요구값을 베껴 적지 않으며, 페이지에서 찾지 못한 항목은 "확인 불가"로 적는다. 충족 여부는 앱이 계산한다. specification에도 페이지에 적힌 주요 규격을 단위와 함께 적는다.
 한 요구사항에 서로 다른 용량/모델을 합쳐 반환하지 않는다.
+원문에 모델명 없이 성능 수치만 있으면(예: 24코어 이상·기본 4.0GHz 이상, 장당 96GB·FP32 100TFLOPS 이상) 그 수치를 채우는 실제 제품군과 모델명을 먼저 정한 뒤 모델명으로 쇼핑몰을 검색한다. 그 상품의 공식 수치를 attributes에 적고, 수치를 채우지 못하는 모델은 후보로 내지 않는다.
+"총 384GB"처럼 합계로 적힌 용량은 같은 상품 여러 개로 채울 수 있다. 상품 하나의 실제 용량과 낱개 가격을 적고, 필요한 개수는 앱이 계산한다.
 핵심 키워드 예: 마이크로닉스 Classic II 850W 80PLUS GOLD는 850W·80PLUS·GOLD, RTX 5060 GAMING DUO D7 8GB는 RTX5060·D7·8GB, DDR5 PC5-48000 16GB는 DDR5-48000·16GB, Ultra 5 225는 Ultra5·225다.
 입력의 compatibilityContext에는 같은 사양 그룹에서 앞서 선정한 CPU·메인보드·그래픽카드 등의 정보가 있다. CPU 소켓, 메모리 DDR 규격, CPU 쿨러 소켓, 그래픽카드 권장 출력, 메인보드와 케이스 폼팩터를 대조한다. 불일치 후보는 compatibilityStatus를 incompatible로 기록하고 선정 후보로 추천하지 않는다. 확인할 정보가 부족하면 review로 표시한다.
 POWER 품목에 정격 출력(W)이 원문에 명시되지 않았으면, 구성된 CPU와 VGA(그래픽카드)의 공식 최대 소비전력(TDP/PL2)을 각각 검색해 확인하고 메인보드·메모리·저장장치·쿨러 등 나머지 구성 요소의 통상 소비전력을 더한 뒤 20~30% 이상의 여유율을 적용해 필요한 정격 출력을 계산한다. 계산한 용량 이상이면서 80PLUS 인증을 받은 실제 판매 중인 파워서플라이를 선정하고, status에 CPU/VGA 소비전력과 계산한 총 필요 용량을 구체적인 숫자로 기록한다.
@@ -169,6 +187,7 @@ export async function researchExternalPrices({settings,requirement,fetchImpl=fet
   const searchSites=async(allowedDomains,phase)=>{
     const response=await fetchImpl("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${settings.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:settings.extractionModel||defaults.extractionModel,reasoning:{effort:"medium"},tools:[{type:"web_search",filters:{allowed_domains:allowedDomains}}],tool_choice:"required",include:["web_search_call.action.sources"],instructions:`${externalPriceInstructions}\n${completeProduct ? completeProductPriceInstructions : ""}\n이번 검색 단계: ${phase}`,input,store:false,text:{format:{type:"json_schema",name:externalPriceSchema.name,strict:true,schema:externalPriceSchema.value}}})});
     const payload=await response.json().catch(()=>({}));
+    recordUsage(settings,settings.extractionModel||defaults.extractionModel,payload);
     if(!response.ok)throw new Error(payload.error?.message||`외부 가격 검색 오류 (${response.status})`);
     return JSON.parse(responseText(payload)).products
       .filter(item=>isDirectProductUrl(item.sourceUrl)&&(!completeProduct||item.confidence!=="low"))

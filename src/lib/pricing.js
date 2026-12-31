@@ -160,7 +160,7 @@ export function coreModelKeywords(value) {
   const chipset=text.match(/(?:^|[^A-Z0-9])([ABHQWXZ]\d{3})(?!\d)/);if(chipset&&/메인보드|MAINBOARD|MOTHERBOARD|칩셋/.test(text))add(chipset[1]);
   const ultra=text.match(/ULTRA\s*([3579])\s+(?:프로세서\s+)?(\d{3}[A-Z]?)/);if(ultra){add(`ULTRA${ultra[1]}`);add(ultra[2]);}
   if(/\bDDR5\b/.test(text)&&!keywords.some(item=>item.startsWith("DDR5-")))add("DDR5");
-  if(keywords.length<2)for(const token of text.match(/[A-Z0-9]+(?:-[A-Z0-9]+)*/g)||[])if(token.length>=3)add(token);
+  if(keywords.length<2)for(const token of text.match(/[A-Z0-9]+(?:[-.][A-Z0-9]+)*/g)||[])if(token.length>=3)add(token);
   return keywords;
 }
 

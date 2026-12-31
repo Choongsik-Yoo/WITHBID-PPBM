@@ -8,7 +8,7 @@ import { parsePriceList } from "./lib/price-list.js";
 import { buildExternalSearches, rankCompanyPrices } from "./lib/pricing.js";
 import { archiveNoticeFolder, createNotice, ensureNoticeFolder, restoreArchivedNoticeFolder, updateNoticeDetails } from "./lib/notices.js";
 import { buildOpalBundle } from "./lib/opal.js";
-import { analyzeBid, extractNotice, redactSettings, reportToMarkdown, researchExternalPrices } from "./lib/openai.js";
+import { analyzeBid, extractNotice, redactSettings, reportToMarkdown, researchExternalPrices, summarizeUsage } from "./lib/openai.js";
 import { rankCandidates } from "./lib/candidate-selection.js";
 import { inferredSpecificationGroup, isPriceableRequirement } from "./lib/quote-structure.js";
 import { extractNoticeNumber, fetchNoticePage } from "./lib/web-source.js";
@@ -24,6 +24,7 @@ import { buildVerifiedQuotePlan, verifyExtraction } from "./lib/verified-quote.j
 import { buildCompatibilityContext, COMPONENT_RESEARCH_ORDER, pricingGroupName, sortRequirementsForPricing } from "./lib/compatibility.js";
 import { completeCompatibilityRequirements, refineExtractedRequirements } from "./lib/requirement-refinement.js";
 import { applyCompleteProductStrategy } from "./lib/complete-products.js";
+import { canFallBackToComponents, fallBackToComponents } from "./lib/component-fallback.js";
 import { createSettingsStore } from "./lib/secure-settings.js";
 
 const config = getConfig();
@@ -279,7 +280,8 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "POST" && url.pathname === "/api/automation/analyze-link") {
       const input = await bodyJson(request);
       activeJobId=/^[a-zA-Z0-9-]{8,80}$/.test(String(input.jobId||""))?String(input.jobId):null;updateProgress(activeJobId,3,"공고 조회","API 설정과 공고 링크를 확인하고 있습니다.");
-      const settings = await loadOpenAISettings();
+      const usageRecords = [];
+      const settings = { ...await loadOpenAISettings(), onUsage:(record)=>usageRecords.push(record) };
       const g2bSettings = await loadG2bSettings();
       if (!settings.apiKey) throw new Error("설정에서 OpenAI API 키를 먼저 등록해 주세요.");
       const sourceUrl = String(input.sourceUrl || "").trim();
@@ -361,7 +363,7 @@ const server = http.createServer(async (request, response) => {
       const refinedExtraction=refineExtractedRequirements(rawExtraction);
       await writeJson(path.join(base,"04_구조화데이터","AI_정밀화결과.json"),refinedExtraction);
       updateProgress(activeJobId,57,"원문 근거 검증","AI 추출값의 문장·수량·사양 그룹 근거를 대조하고 있습니다.");
-      const extraction=completeCompatibilityRequirements(applyCompleteProductStrategy(verifyExtraction(refinedExtraction,blockExtraction.blocks,structureAssessment)));
+      let extraction=completeCompatibilityRequirements(applyCompleteProductStrategy(verifyExtraction(refinedExtraction,blockExtraction.blocks,structureAssessment)));
       if(blockExtraction.errors.length)extraction.uncertainties.push(...blockExtraction.errors.map(item=>`${item.filename}: 텍스트 블록 추출 실패 (${item.error})`));
       base=await updateNoticeDetails(config.dataRoot,notice,{noticeNumber:extraction.noticeNumber||notice.noticeNumber,title:extraction.title||notice.title,organization:extraction.organization||notice.organization,deadline:extraction.deadline||notice.deadline,sourceUrl:finalUrl});
       await saveState(state);
@@ -406,6 +408,14 @@ const server = http.createServer(async (request, response) => {
         // 선행 부품이 미확정이면 후속 부품은 호환성 검토 상태로 남아야 한다.
         const compatibilitySelection=rankCandidates(requirement,currentCandidates).selectable[0];
         selectedByGroup.set(group,compatibilitySelection?[...selectedParts,compatibilitySelection]:selectedParts);
+        // 규격을 모두 채운 완제품이 없으면 빈 견적으로 끝내지 않고 부품별로 다시 조사한다.
+        if(!compatibilitySelection&&requirement.productSearchMode==="complete_product"&&canFallBackToComponents(extraction,requirement)){
+          updateProgress(activeJobId,percent,"외부 가격 검색",`${group}: 조건을 모두 채운 완제품이 없어 부품별 견적으로 바꿔 조사합니다.`);
+          const fallback=fallBackToComponents(extraction,requirement);
+          extraction=fallback.extraction;
+          await writeJson(path.join(base,"04_구조화데이터","AI_추출결과.json"),extraction);
+          priceableRequirements.splice(index+1,0,...sortRequirementsForPricing(fallback.added.filter(item=>isPriceableRequirement(item)&&item.priceSearchAllowed!==false)));
+        }
       }
       await writeJson(path.join(base,"05_가격근거","가격조사결과.json"),{researchOrder:["제조사·모델 지정 완제품 우선(노트북·서버·워크스테이션·모니터)",...COMPONENT_RESEARCH_ORDER],sourcePriority:["company_price_list","컴퓨존","가이드컴","쿠팡","네이버쇼핑","G마켓","11번가","다나와","에누리","기타 온라인 쇼핑몰","제조사 공식 페이지"],companyPriceList:priceCandidates.filter(item=>item.source==="company_price_list"),externalPrices,completeProductStrategy:extraction.completeProductStrategy||[],compatibilityContexts:Object.fromEntries([...selectedByGroup].map(([group,items])=>[group,buildCompatibilityContext(items,group)])),checkedAt:new Date().toISOString()});
       updateProgress(activeJobId,83,"견적 감사","부품 누락·중복·수량·완제품 이중계산 여부를 검사하고 있습니다.");
@@ -421,6 +431,7 @@ const server = http.createServer(async (request, response) => {
       const reportPath=path.join(base,"06_분석결과","참가판단리포트.md"); await fs.writeFile(reportPath,reportToMarkdown(notice,report),"utf8");
       const dashboardPath=path.join(base,"06_분석결과","입찰참가판단_대시보드.html"); await fs.writeFile(dashboardPath,reportToDashboardHtml(notice,report,extraction),"utf8");
       const quotePath=path.join(base,"06_분석결과","견적서.xlsx"); await fs.writeFile(quotePath,Buffer.from(await quoteWorkbookBuffer(notice,report,extraction,Number(input.targetMargin||12))));
+      await writeJson(path.join(base,"06_분석결과","API_사용량.json"),{models:summarizeUsage(usageRecords),note:"OpenAI 요금표의 토큰 단가와 웹 검색 단가를 곱하면 이 견적의 비용이 나옵니다."});
       notice.status="분석완료"; notice.analyzedAt=new Date().toISOString(); delete notice.lastError; delete notice.failedAt; await ensureNoticeFolder(config.dataRoot,notice); await saveState(state);
       updateProgress(activeJobId,100,"결과 저장","분석과 파일 저장을 완료했습니다.","completed");
       return json(response,200,{notice,report,reportPath,dashboardPath,quotePath});

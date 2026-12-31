@@ -8,7 +8,7 @@ import {
 } from "./quote-structure.js";
 import { normalizeEvidenceText } from "./document-analysis.js";
 import { explicitProductPattern } from "./requirement-refinement.js";
-import { describeUnmet } from "./spec-match.js";
+import { describeUnmet, requiredSpecificationNames, shoppingQueries } from "./spec-match.js";
 
 const allowedRoles = new Set([
   "component", "peripheral", "software", "service", "complete_system", "non_price",
@@ -176,6 +176,25 @@ function collapseRequirements(requirements, uncertainties) {
       && (inferredSpecificationGroup(candidate) || "공통 품목") === group);
     if (conflictIndex >= 0) {
       const previous = result[conflictIndex];
+      // 냉각 방식처럼 서로 어긋나지 않는 문장은 충돌이 아니라 같은 부품의 추가 조건이다.
+      const left = requiredSpecificationNames(previous);
+      const right = requiredSpecificationNames(requirement);
+      const contradicts = !left.length || !right.length ? false : right.some((item) => left.some((other) => other.name === item.name && other.required !== item.required));
+      const bothNamed = Boolean(clean(previous.specifiedModel) && clean(requirement.specifiedModel));
+      const describesProduct = (item) => /\d/.test(item.condition || "") || Boolean(item.specifiedModel);
+      if (!contradicts && !bothNamed && !(describesProduct(previous) && describesProduct(requirement))) {
+        result[conflictIndex] = {
+          ...previous,
+          condition: unique([clean(previous.condition), clean(requirement.condition)]).join(" / "),
+          evidence: unique([previous.evidence, requirement.evidence]).join(" / "),
+          evidenceBlockIds: unique([...previous.evidenceBlockIds, ...requirement.evidenceBlockIds]),
+          constraints: [...previous.constraints, ...requirement.constraints],
+          searchKeywords: unique([...previous.searchKeywords, ...requirement.searchKeywords]),
+          quantity: previous.quantity ?? requirement.quantity,
+          unitQuantity: previous.unitQuantity ?? requirement.unitQuantity,
+        };
+        continue;
+      }
       const conditions = unique([clean(previous.condition), clean(requirement.condition)]);
       result[conflictIndex] = {
         ...previous,
@@ -280,7 +299,7 @@ export function verifyExtraction(extraction = {}, blocks = [], assessment = {}) 
       searchKeywords,
       confidence: Math.max(0, Math.min(1, Number(item.confidence) || 0)),
       verificationStatus: evidenceStatus,
-      priceSearchAllowed: evidenceStatus === "verified" && priceRole !== "complete_system" && priceRole !== "non_price",
+      priceSearchAllowed: evidenceStatus === "verified" && item.bundledUnitPrice == null && priceRole !== "complete_system" && priceRole !== "non_price",
     };
   });
   const requirements = applyGroupQuantityContext(collapseRequirements(normalized, uncertainties), uncertainties);
@@ -300,6 +319,14 @@ export function verifyExtraction(extraction = {}, blocks = [], assessment = {}) 
 
 function candidateRequirementId(candidate) {
   return candidate.requirementId || candidate.requirement?.id || null;
+}
+
+// 검색창에 넣을 수 있는 짧은 검색어를 만든다. 규격 문장 전체를 넣으면 검색 결과가 나오지 않는다.
+function manualSearchTerm(requirement) {
+  const profile = requirement.searchProfile || {};
+  const short = shoppingQueries(requirement)[0] || clean(requirement.condition || requirement.evidence);
+  if (requirement.specifiedModel) return requirement.specifiedModel;
+  return short.length <= 40 ? short : clean(`${canonicalComponentCategory(requirement).replace(/ 완제품$/, "")} ${(profile.requiredKeywords || []).slice(0, 3).join(" ")}`);
 }
 
 function candidateSummary(candidate) {
@@ -330,7 +357,7 @@ function auditConfiguration(configuration, sourceRequirements) {
       if (!items.some((item) => finitePositive(item.systemQuantity))) issues.push({ severity:"blocking", code:"SYSTEM_QUANTITY_UNKNOWN", group, message:`${group}: 전체 납품수량을 확정하지 못했습니다.` });
       continue;
     }
-    const categories = items.map((item) => canonicalComponentCategory(item));
+    const categories = items.map((item) => canonicalComponentCategory(item)).map((category) => category === "수냉 시스템" ? "CPU 쿨러" : category);
     const coreCount = categories.filter((category) => essentialCategories.includes(category) || category === "VGA" || category === "HDD").length;
     if (coreCount >= 3) {
       for (const category of essentialCategories.filter((value) => !categories.includes(value))) {
@@ -380,9 +407,10 @@ export function buildVerifiedQuotePlan(extraction = {}, priceCandidates = []) {
     const { selectable, rejected } = requirement.priceSearchAllowed === false ? { selectable:[], rejected:[] }
       : rankCandidates(requirement, priceCandidates.filter((item) => candidateRequirementId(item) === requirement.id));
     const candidate = selectable[0] || null;
-    const selectedModel = candidate?.model || candidate?.matchedModel || requirement.specifiedModel || null;
-    const manualSearch = (!candidate && !isBundled)
-      ? buildExternalSearches({ category:requirement.category, model:requirement.specifiedModel || requirement.condition || requirement.evidence || "", productSearchMode:requirement.productSearchMode })[0]
+    const selectedModel = candidate?.model || candidate?.matchedModel || requirement.specifiedModel || requirement.bundledModel || null;
+    const units = candidate?.unitsNeeded || null;
+    const manualSearch = (!candidate && !isBundled && !requirement.quoteRequestReason)
+      ? buildExternalSearches({ category:requirement.category, model:manualSearchTerm(requirement), productSearchMode:requirement.productSearchMode })[0]
       : null;
     const source = candidate?.sourceUrl || candidate?.source || manualSearch?.searchUrl || "";
     let status = "단가 미확인";
@@ -390,7 +418,8 @@ export function buildVerifiedQuotePlan(extraction = {}, priceCandidates = []) {
     else if (completeProduct && candidate) status = `완제품 모델 확인 · 판매가격/제조사 구성견적 필요 · ${candidate.status || "가격 문의"}`;
     else if (completeProduct && requirement.specifiedModel) status = "규격서 명시 완제품 · 온라인 판매가격 또는 제조사 견적 확인 필요";
     else if (completeProduct) status = "요구사양 충족 완제품 모델 미확정 · 제조사 구성견적 필요";
-    else if (isBundled) status = "베어본에 포함된 구성품 · 중복 계상 방지를 위해 단가 0원 처리";
+    else if (requirement.quoteRequestReason) status = `제작사 견적 필요 · ${requirement.quoteRequestReason}`;
+    else if (isBundled) status = requirement.bundledStatus || "베어본에 포함된 구성품 · 중복 계상 방지를 위해 단가 0원 처리";
     else if (requirement.verificationStatus === "conflict") status = "요구조건 충돌 · 원문 확인 필요";
     else if (requirement.verificationStatus === "derived" && candidate) status = `호환 구성 보완 후보 · ${candidate.status || `일치도 ${candidate.matchScore ?? 0}%`}`;
     else if (requirement.verificationStatus === "derived") status = "호환 구성 보완 · 판매 모델/단가 확인 필요";
@@ -408,11 +437,11 @@ export function buildVerifiedQuotePlan(extraction = {}, priceCandidates = []) {
       requirement: requirement.condition || requirement.evidence || "원문 확인 필요",
       selectedModel,
       unitPrice: isBundled ? Number(requirement.bundledUnitPrice) : (candidate && Number(candidate.unitPrice) > 0 ? Number(candidate.unitPrice) : null),
-      quantity: finitePositive(requirement.quantity),
+      quantity: units && finitePositive(requirement.systemQuantity) ? units * Number(requirement.systemQuantity) : finitePositive(requirement.quantity),
       source,
       status,
       specificationGroup: requirement.specificationGroup || inferredSpecificationGroup(requirement),
-      unitQuantity: finitePositive(requirement.unitQuantity),
+      unitQuantity: units || finitePositive(requirement.unitQuantity),
       systemQuantity: finitePositive(requirement.systemQuantity),
       priceRole: requirement.priceRole,
       evidence: requirement.evidence,

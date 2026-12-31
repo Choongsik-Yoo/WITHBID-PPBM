@@ -33,9 +33,10 @@ export function isPriceableRequirement(item = {}) {
 }
 
 const categoryMappings = [
-  ["CPU 쿨러", /CPU.*쿨러|COOLER/i], ["MAINBOARD", /메인보드|MAINBOARD|MOTHERBOARD/i],
+  ["서버 랙", /^(?:표준\s*)?서버\s*랙(?!\s*마운트)|^랙\s*캐비닛/i], ["수냉 시스템", /^수냉 시스템$/], ["네트워크", /^네트워크(?:\s*(?:카드|어댑터))?$|^NIC$/i],
+  ["CPU 쿨러", /CPU.*쿨러|COOLER|CPU\s*냉각/i], ["MAINBOARD", /메인보드|MAINBOARD|MOTHERBOARD/i],
   ["CPU", /CPU(?!.*쿨러)|프로세서/i], ["M.2", /M\.2|NVME|SSD/i],
-  ["HDD", /HDD|하드디스크/i], ["POWER", /파워|POWER|PSU/i],
+  ["HDD", /HDD|하드디스크/i], ["POWER", /파워|POWER|PSU|전원\s*공급/i],
   ["VGA", /그래픽|VGA|GPU|RTX|RADEON/i], ["RAM", /메모리|\bRAM\b|DDR[45]/i],
   ["CASE", /케이스|CASE/i], ["운영체제(O/S)", /운영체제|WINDOWS|O\/S/i],
   ["K/B(OEM)", /키보드|K\/B/i], ["마우스패드", /마우스패드/i],
@@ -53,6 +54,8 @@ export function canonicalComponentCategory(item = {}) {
   const categoryText = String(item.category || "");
   const text = `${categoryText} ${item.requirement || item.condition || ""}`;
   const byCategoryText = categoryMappings.find(([, pattern]) => pattern.test(categoryText))?.[0];
+  // 보조 스토리지는 SSD라고 적혀 있지 않으면 용량 기준의 HDD로 조사한다.
+  if (!byCategoryText && /^(?:보조|추가|데이터)\s*(?:스토리지|저장)/.test(categoryText)) return /SSD|NVME/i.test(text) ? "M.2" : "HDD";
   if (byCategoryText) {
     // "GPU"라는 단어만 보고 VGA로 잘못 분류된 경우에 한해, 랙마운트 서버 섀시/베어본 문구가 있으면 CASE로 바로잡는다.
     // MAINBOARD/CPU 쿨러/POWER처럼 이미 명확한 카테고리는 "베어본 포함" 같은 문구가 본문에 있어도 그대로 둔다.

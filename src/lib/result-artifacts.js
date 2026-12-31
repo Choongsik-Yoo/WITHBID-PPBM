@@ -57,7 +57,8 @@ function makeRows(group) {
   const rows = [];
   const rowFor = (category, defaults, item) => {
     // CASE는 랙마운트 GPU 서버처럼 베어본 완제품 자체가 정상적인 선정 결과일 수 있으므로 이 오인식 필터에서 제외한다.
-    const wholeSystemMistake = category !== "CASE" && item && /데스크[탑톱]|완제품|워크스테이션|프로맥스/i.test(String(item.selectedModel || ""));
+    // 그래픽카드의 정식 제품명에도 "워크스테이션 에디션"이 들어간다.
+    const wholeSystemMistake = !["CASE", "VGA"].includes(category) && item && /데스크[탑톱]|완제품|워크스테이션|프로맥스/i.test(String(item.selectedModel || ""));
     return {
       category,
       requirement:item?.requirement || defaults.requirement,
@@ -73,6 +74,7 @@ function makeRows(group) {
     const defaults = originalDefaults;
     const matches = group.items.map((item, index) => ({ item, index })).filter(({ item, index }) => !used.has(index) && item.category === category);
     if (!matches.length) {
+      if (category === "CPU 쿨러" && group.items.some((item) => item.category === "수냉 시스템")) continue;
       if (optionalOnlyWhenRequested.has(category)) continue;
       rows.push(rowFor(category, defaults, null));
       continue;
@@ -182,7 +184,7 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
     sheet.getRow(9).values=["구분","요구사양","선정모델",hasCompleteProduct ? "완제품 단가(부가세 포함)" : "부품단가(부가세 포함)","1대당 수량","1대당 금액","가격 출처","매칭 상태"];
     styleHeader(sheet.getRow(9));
     const start=10;
-    rows.forEach((item,index)=>{const r=start+index;const isLink=/^https:\/\//i.test(item.source||"");const linkLabel=/\/search/i.test(item.source||"")?"검색 링크":"상품 링크";sheet.getRow(r).values=[item.category,item.requirement,item.selectedModel,item.unitPrice,item.unitQuantity,{formula:`IF(OR(C${r}="",D${r}="",E${r}=""),"",D${r}*E${r})`},isLink?{text:linkLabel,hyperlink:item.source}:item.source,item.status];sheet.getRow(r).height=34;sheet.getRow(r).alignment={vertical:"middle",wrapText:true};if(isLink)sheet.getCell(r,7).font={color:{argb:"FF0563C1"},underline:true};});
+    rows.forEach((item,index)=>{const r=start+index;const isLink=/^https:\/\//i.test(item.source||"");const linkLabel=/\/search/i.test(item.source||"")?"검색 링크":"상품 링크";sheet.getRow(r).values=[item.category,item.requirement,item.selectedModel,item.unitPrice,item.unitQuantity,{formula:`IF(OR(C${r}="",D${r}="",E${r}=""),"",D${r}*E${r})`},isLink?{text:linkLabel,hyperlink:item.source}:item.source,item.status];sheet.getRow(r).height=Math.max(34,...[[item.requirement,24],[item.selectedModel,22],[item.status,16]].map(([text,perLine])=>Math.min(200,Math.ceil(String(text||"").length/perLine)*14+6)));sheet.getRow(r).alignment={vertical:"middle",wrapText:true};if(isLink)sheet.getCell(r,7).font={color:{argb:"FF0563C1"},underline:true};});
     const end=start+rows.length-1; const subtotal=end+1; const groupTotal=subtotal+1; const vat=groupTotal+1; const grand=vat+1; const missing=grand+1;
     sheet.mergeCells(subtotal,1,subtotal,5); sheet.getCell(subtotal,1).value=quoteStatus === "ready" ? "1대당 원가 (부가세 포함)" : "1대당 원가 (부가세 포함, 필수항목 확인 후 계산)"; sheet.getCell(subtotal,6).value={formula:`IF(F${missing}>0,"",IF(COUNT(F${start}:F${end})=0,"",SUM(F${start}:F${end})))`};
     sheet.mergeCells(groupTotal,1,groupTotal,5); sheet.getCell(groupTotal,1).value=`공급가액 (${group.systemQuantity ?? "수량 확인 필요"}대)`; sheet.getCell(groupTotal,6).value={formula:`IF(OR(F${subtotal}="",E4="",F${missing}>0),"",ROUND(F${subtotal}*E4/1.1,0))`};
