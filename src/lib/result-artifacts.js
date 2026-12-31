@@ -162,7 +162,7 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
   const details = groups.map((group) => ({ group, rows:makeRows(group), sheetName:safeSheetName(group.name, usedSheetNames) }));
 
   const summary = workbook.addWorksheet("통합견적", { views:[{showGridLines:false,state:"frozen",ySplit:9}] });
-  summary.columns=[{width:20},{width:42},{width:18},{width:13},{width:18},{width:17},{width:18},{width:15}];
+  summary.columns=[{width:20},{width:42},{width:26},{width:13},{width:18},{width:17},{width:18},{width:15}];
   const quoteStatus = report.quoteStatus || (report.quoteAudit?.some((item) => item.severity === "blocking") ? "draft" : "ready");
   const quoteStatusLabel = quoteStatus === "ready" ? "견적 완료" : quoteStatus === "review" ? "검토 필요" : "견적 초안 · 필수항목 미확인";
   styleTitle(summary, quoteStatus === "ready" ? "사양별 통합 견적서" : "사양별 통합 견적 초안"); addMetadata(summary, notice, extraction, targetMargin);
@@ -175,7 +175,7 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
     const { group, rows, sheetName } = detail;
     const hasCompleteProduct = group.items.some(isCompleteProductSearchItem);
     const sheet = workbook.addWorksheet(sheetName, { views:[{showGridLines:false,state:"frozen",ySplit:9}] });
-    sheet.columns=[{width:18},{width:42},{width:38},{width:15},{width:12},{width:18},{width:20},{width:28}];
+    sheet.columns=[{width:18},{width:42},{width:38},{width:24},{width:12},{width:18},{width:20},{width:28}];
     styleTitle(sheet, `${group.name} ${hasCompleteProduct ? "완제품" : "부품 구성"} ${quoteStatus === "ready" ? "견적" : "견적 초안"}`); addMetadata(sheet, notice, extraction, targetMargin, group);
     sheet.getCell("A8").value="견적 상태"; sheet.getCell("A8").font={bold:true,color:{argb:"FF385448"}}; sheet.getCell("B8").value=quoteStatusLabel; sheet.getCell("B8").font={bold:true,color:{argb:quoteStatus === "ready" ? "FF0C694C" : "FFB33A2B"}};
     sheet.getCell("B6").numFmt="0.0%"; sheet.getCell("E6").numFmt=moneyFormat;
