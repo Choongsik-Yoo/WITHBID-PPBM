@@ -115,10 +115,50 @@ function addMetadata(sheet, notice, extraction, targetMargin, group = null) {
   meta.forEach((values, index) => { const r=4+index; sheet.getCell(r,1).value=values[0]; sheet.mergeCells(r,2,r,3); sheet.getCell(r,2).value=values[1]; sheet.getCell(r,4).value=values[2]; sheet.mergeCells(r,5,r,8); sheet.getCell(r,5).value=values[3]; for(const c of [1,4]){sheet.getCell(r,c).font={bold:true,color:{argb:"FF385448"}};sheet.getCell(r,c).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFE8F0EB"}};} });
 }
 
+const specLabels = { met:"충족", unmet:"미달", unknown:"확인 필요" };
+const specFills = { met:"FFE6F4EA", unmet:"FFFCE8E6", unknown:"FFFFF4D6" };
+
+function comparisonSheet(workbook, name, header, widths, rows) {
+  const sheet = workbook.addWorksheet(name, { views:[{showGridLines:false,state:"frozen",ySplit:1}] });
+  sheet.columns = widths.map((width) => ({ width }));
+  sheet.addRow(header); styleHeader(sheet.getRow(1));
+  for (const { values, fill, statusColumn } of rows) {
+    const row = sheet.addRow(values);
+    row.alignment = { vertical:"middle", wrapText:true };
+    if (fill) row.getCell(statusColumn).fill = { type:"pattern", pattern:"solid", fgColor:{argb:fill} };
+    row.eachCell({ includeEmpty:true }, (cell) => { cell.border = {bottom:{style:"thin",color:{argb:"FFD9E0DB"}}}; if (cell.value?.hyperlink) cell.font = {color:{argb:"FF0563C1"},underline:true}; });
+  }
+  sheet.autoFilter = { from:{row:1,column:1}, to:{row:sheet.rowCount,column:header.length} };
+  sheet.pageSetup = { orientation:"landscape", fitToPage:true, fitToWidth:1, fitToHeight:0 };
+  return sheet;
+}
+
+function addSpecificationSheet(workbook, configuration) {
+  const rows = configuration.flatMap((item) => (item.specChecks || []).map((check) => ({
+    values:[item.specificationGroup || "공통", item.category, item.selectedModel, check.name, check.required, check.actual || "상품 정보에 없음", specLabels[check.status], check.note || null],
+    fill:specFills[check.status], statusColumn:7,
+  })));
+  if (rows.length) comparisonSheet(workbook, "규격대조", ["사양 그룹","구분","선정모델","규격 항목","요구 규격","실제 규격","판정","비고"], [16,16,42,18,24,28,12,40], rows);
+}
+
+function addCandidateSheet(workbook, configuration) {
+  const rows = configuration.flatMap((item) => (item.candidates || []).map((candidate, index) => {
+    const selected = candidate.selectable && index === 0;
+    const source = candidate.source === "company_price_list" ? "자사 단가표" : candidate.source;
+    return {
+      values:[item.specificationGroup || "공통", item.category, item.requirement, selected ? "선정" : candidate.selectable ? "차순위" : "규격 미달·확인 부족", candidate.model, candidate.unitPrice, /^https:\/\//i.test(candidate.sourceUrl || "") ? { text:source || "상품 링크", hyperlink:candidate.sourceUrl } : source, String(candidate.checkedAt || "").slice(0, 10) || null, candidate.notes.length ? candidate.notes.join(", ") : "요구 규격 충족"],
+      fill:selected ? specFills.met : candidate.selectable ? null : specFills.unmet, statusColumn:4,
+    };
+  }));
+  if (!rows.length) return;
+  const sheet = comparisonSheet(workbook, "후보비교", ["사양 그룹","구분","요구 규격","판정","상품","판매가(부가세 포함)","판매처","조회일","확인·탈락 사유"], [16,14,36,18,44,18,14,13,52], rows);
+  sheet.getColumn(6).numFmt = moneyFormat;
+}
+
 export async function quoteWorkbookBuffer(notice, report, extraction = {}, targetMargin = 12) {
   const workbook = new ExcelJS.Workbook(); workbook.creator="WITHBID-PPBM"; workbook.created=new Date();
   const groups = buildQuoteGroups(report.configuration);
-  const usedSheetNames = new Set(["통합견적", "검토사항"]);
+  const usedSheetNames = new Set(["통합견적", "규격대조", "후보비교", "검토사항"]);
   const details = groups.map((group) => ({ group, rows:makeRows(group), sheetName:safeSheetName(group.name, usedSheetNames) }));
 
   const summary = workbook.addWorksheet("통합견적", { views:[{showGridLines:false,state:"frozen",ySplit:9}] });
@@ -127,7 +167,7 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
   const quoteStatusLabel = quoteStatus === "ready" ? "견적 완료" : quoteStatus === "review" ? "검토 필요" : "견적 초안 · 필수항목 미확인";
   styleTitle(summary, quoteStatus === "ready" ? "사양별 통합 견적서" : "사양별 통합 견적 초안"); addMetadata(summary, notice, extraction, targetMargin);
   summary.getCell("A8").value="견적 상태"; summary.getCell("A8").font={bold:true,color:{argb:"FF385448"}}; summary.getCell("B8").value=quoteStatusLabel; summary.getCell("B8").font={bold:true,color:{argb:quoteStatus === "ready" ? "FF0C694C" : "FFB33A2B"}};
-  summary.getRow(9).values=["사양 그룹","구성 설명","1대당 원가","납품수량","공급가액","부가세","합계","미확인 단가"];
+  summary.getRow(9).values=["사양 그룹","구성 설명","1대당 원가(부가세 포함)","납품수량","공급가액","부가세","합계","미확인 단가"];
   styleHeader(summary.getRow(9));
 
   const detailRefs = [];
@@ -139,17 +179,18 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
     styleTitle(sheet, `${group.name} ${hasCompleteProduct ? "완제품" : "부품 구성"} ${quoteStatus === "ready" ? "견적" : "견적 초안"}`); addMetadata(sheet, notice, extraction, targetMargin, group);
     sheet.getCell("A8").value="견적 상태"; sheet.getCell("A8").font={bold:true,color:{argb:"FF385448"}}; sheet.getCell("B8").value=quoteStatusLabel; sheet.getCell("B8").font={bold:true,color:{argb:quoteStatus === "ready" ? "FF0C694C" : "FFB33A2B"}};
     sheet.getCell("B6").numFmt="0.0%"; sheet.getCell("E6").numFmt=moneyFormat;
-    sheet.getRow(9).values=["구분","요구사양","선정모델",hasCompleteProduct ? "완제품 단가" : "부품단가","1대당 수량","1대당 금액","가격 출처","매칭 상태"];
+    sheet.getRow(9).values=["구분","요구사양","선정모델",hasCompleteProduct ? "완제품 단가(부가세 포함)" : "부품단가(부가세 포함)","1대당 수량","1대당 금액","가격 출처","매칭 상태"];
     styleHeader(sheet.getRow(9));
     const start=10;
     rows.forEach((item,index)=>{const r=start+index;const isLink=/^https:\/\//i.test(item.source||"");const linkLabel=/\/search/i.test(item.source||"")?"검색 링크":"상품 링크";sheet.getRow(r).values=[item.category,item.requirement,item.selectedModel,item.unitPrice,item.unitQuantity,{formula:`IF(OR(C${r}="",D${r}="",E${r}=""),"",D${r}*E${r})`},isLink?{text:linkLabel,hyperlink:item.source}:item.source,item.status];sheet.getRow(r).height=34;sheet.getRow(r).alignment={vertical:"middle",wrapText:true};if(isLink)sheet.getCell(r,7).font={color:{argb:"FF0563C1"},underline:true};});
     const end=start+rows.length-1; const subtotal=end+1; const groupTotal=subtotal+1; const vat=groupTotal+1; const grand=vat+1; const missing=grand+1;
-    sheet.mergeCells(subtotal,1,subtotal,5); sheet.getCell(subtotal,1).value=quoteStatus === "ready" ? "1대당 원가" : "1대당 원가 (필수항목 확인 후 계산)"; sheet.getCell(subtotal,6).value={formula:`IF(F${missing}>0,"",IF(COUNT(F${start}:F${end})=0,"",SUM(F${start}:F${end})))`};
-    sheet.mergeCells(groupTotal,1,groupTotal,5); sheet.getCell(groupTotal,1).value=`공급가액 (${group.systemQuantity ?? "수량 확인 필요"}대)`; sheet.getCell(groupTotal,6).value={formula:`IF(OR(F${subtotal}="",E4="",F${missing}>0),"",F${subtotal}*E4)`};
-    sheet.mergeCells(vat,1,vat,5); sheet.getCell(vat,1).value="부가세"; sheet.getCell(vat,6).value={formula:`IF(F${groupTotal}="","",F${groupTotal}*10%)`};
-    sheet.mergeCells(grand,1,grand,5); sheet.getCell(grand,1).value="사양별 확인 합계"; sheet.getCell(grand,6).value={formula:`IF(OR(F${groupTotal}="",F${vat}=""),"",F${groupTotal}+F${vat})`};
+    sheet.mergeCells(subtotal,1,subtotal,5); sheet.getCell(subtotal,1).value=quoteStatus === "ready" ? "1대당 원가 (부가세 포함)" : "1대당 원가 (부가세 포함, 필수항목 확인 후 계산)"; sheet.getCell(subtotal,6).value={formula:`IF(F${missing}>0,"",IF(COUNT(F${start}:F${end})=0,"",SUM(F${start}:F${end})))`};
+    sheet.mergeCells(groupTotal,1,groupTotal,5); sheet.getCell(groupTotal,1).value=`공급가액 (${group.systemQuantity ?? "수량 확인 필요"}대)`; sheet.getCell(groupTotal,6).value={formula:`IF(OR(F${subtotal}="",E4="",F${missing}>0),"",ROUND(F${subtotal}*E4/1.1,0))`};
+    sheet.mergeCells(vat,1,vat,5); sheet.getCell(vat,1).value="부가세"; sheet.getCell(vat,6).value={formula:`IF(F${groupTotal}="","",F${subtotal}*E4-F${groupTotal})`};
+    sheet.mergeCells(grand,1,grand,5); sheet.getCell(grand,1).value="사양별 합계 (부가세 포함)"; sheet.getCell(grand,6).value={formula:`IF(OR(F${groupTotal}="",F${vat}=""),"",F${groupTotal}+F${vat})`};
     const missingFormula=rows.map((item,index)=>(item.requirement || requiredComputerCategories.has(item.category))?`IF(OR(B${start+index}="",C${start+index}="",D${start+index}="",E${start+index}=""),1,0)`:null).filter(Boolean).join("+")||"0";
     sheet.getCell(missing,1).value="미확인 필수 모델/단가/수량"; sheet.getCell(missing,6).value={formula:missingFormula};
+    const partial=missing+1; sheet.mergeCells(partial,1,partial,5); sheet.getCell(partial,1).value="참고: 단가가 확인된 품목만 더한 1대당 금액"; sheet.getCell(partial,6).value={formula:`SUM(F${start}:F${end})`}; sheet.getCell(partial,6).numFmt=moneyFormat;
     for(let r=start;r<=end;r++){sheet.getCell(r,4).numFmt=moneyFormat;sheet.getCell(r,5).numFmt="0.##";sheet.getCell(r,6).numFmt=moneyFormat;sheet.getCell(r,4).font={color:{argb:"FF0066CC"}};sheet.getCell(r,4).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFEAF3FF"}};const unresolved=(sheet.getCell(r,2).value||requiredComputerCategories.has(sheet.getCell(r,1).value))&&(!sheet.getCell(r,3).value||sheet.getCell(r,4).value==null||sheet.getCell(r,5).value==null);if(unresolved)for(let c=1;c<=8;c++){sheet.getCell(r,c).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFFCE8E6"}};sheet.getCell(r,c).font={...(sheet.getCell(r,c).font||{}),color:{argb:"FFB33A2B"}};}for(let c=1;c<=8;c++)sheet.getCell(r,c).border={bottom:{style:"thin",color:{argb:"FFD9E0DB"}}};}
     for(let r=subtotal;r<=grand+1;r++){sheet.getCell(r,1).font={bold:true};sheet.getCell(r,6).font={bold:true};sheet.getCell(r,1).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFF0F3EF"}};sheet.getCell(r,6).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFFFF4D6"}};sheet.getCell(r,6).numFmt=r===grand+1?"0":moneyFormat;}
     sheet.autoFilter={from:{row:9,column:1},to:{row:end,column:8}}; sheet.pageSetup={orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0};
@@ -161,12 +202,15 @@ export async function quoteWorkbookBuffer(notice, report, extraction = {}, targe
   const totalsReady=`AND(SUM(H${summaryStart}:H${summaryEnd})=0,COUNT(G${summaryStart}:G${summaryEnd})=${detailRefs.length})`;
   summary.mergeCells(totalRow,1,totalRow,4); summary.getCell(totalRow,1).value="전체 공급가액"; summary.getCell(totalRow,5).value={formula:`IF(${totalsReady},SUM(E${summaryStart}:E${summaryEnd}),"")`};
   summary.mergeCells(totalRow+1,1,totalRow+1,4); summary.getCell(totalRow+1,1).value="전체 부가세"; summary.getCell(totalRow+1,6).value={formula:`IF(${totalsReady},SUM(F${summaryStart}:F${summaryEnd}),"")`};
-  summary.mergeCells(totalRow+2,1,totalRow+2,4); summary.getCell(totalRow+2,1).value="전체 견적 합계"; summary.getCell(totalRow+2,7).value={formula:`IF(${totalsReady},SUM(G${summaryStart}:G${summaryEnd}),"")`};
+  summary.mergeCells(totalRow+2,1,totalRow+2,4); summary.getCell(totalRow+2,1).value="전체 견적 합계 (부가세 포함)"; summary.getCell(totalRow+2,7).value={formula:`IF(${totalsReady},SUM(G${summaryStart}:G${summaryEnd}),"")`};
   summary.mergeCells(totalRow+3,1,totalRow+3,4); summary.getCell(totalRow+3,1).value="예상매출(목표마진)"; summary.getCell(totalRow+3,7).value={formula:`IF(OR(G${totalRow+2}="",E6>=100%),"",G${totalRow+2}/(1-E6))`};
   summary.mergeCells(totalRow+4,1,totalRow+4,4); summary.getCell(totalRow+4,1).value="예산대비 여유"; summary.getCell(totalRow+4,7).value={formula:`IF(OR(B6="",G${totalRow+3}=""),"",B6-G${totalRow+3})`};
   for(let r=summaryStart;r<=summaryEnd;r++){for(const c of [3,5,6,7])summary.getCell(r,c).numFmt=moneyFormat;summary.getCell(r,4).numFmt="0";summary.getCell(r,8).numFmt="0";}
   for(let r=totalRow;r<=totalRow+4;r++){for(let c=1;c<=8;c++){summary.getCell(r,c).font={bold:true};summary.getCell(r,c).fill={type:"pattern",pattern:"solid",fgColor:{argb:c>=5?"FFFFF4D6":"FFF0F3EF"}};}for(const c of [5,6,7])summary.getCell(r,c).numFmt=moneyFormat;}
   summary.autoFilter={from:{row:9,column:1},to:{row:summaryEnd,column:8}}; summary.pageSetup={orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:1};
+
+  addSpecificationSheet(workbook, report.configuration);
+  addCandidateSheet(workbook, report.configuration);
 
   const notes=workbook.addWorksheet("검토사항",{views:[{showGridLines:false,state:"frozen",ySplit:1}]});notes.columns=[{width:16},{width:110}];notes.addRow(["구분","내용"]);styleHeader(notes.getRow(1));
   report.qualificationReview.forEach((v)=>notes.addRow(["자격·인증",v]));report.quoteAudit?.forEach((v)=>notes.addRow([`견적검증/${v.severity === "blocking" ? "필수" : "확인"}`,v.message]));report.risks.forEach((v)=>notes.addRow(["리스크",v]));report.checklist.forEach((v)=>notes.addRow(["체크리스트",`□ ${v}`]));extraction.uncertainties?.forEach((v)=>notes.addRow(["불확실성",v]));report.configuration.filter((v)=>v.evidence || v.evidenceLocations?.length).forEach((v)=>notes.addRow(["원문근거",`${v.specificationGroup || "공통"} · ${v.category}: ${v.evidence || ""}${v.evidenceLocations?.length ? ` (${v.evidenceLocations.join(", ")})` : ""}`]));notes.eachRow((row,index)=>{row.alignment={vertical:"top",wrapText:true};if(index>1)row.height=35;});

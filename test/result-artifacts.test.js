@@ -54,7 +54,7 @@ test("노트북 완제품은 부품 빈 행 없이 판매 모델 한 행으로 �
   assert.equal(detail.getCell("A10").value,"노트북 완제품");
   assert.equal(detail.getCell("C10").value,"ASUS ROG Strix G16");
   assert.equal(detail.getCell("D10").value,3290000);
-  assert.equal(detail.getCell("A11").value,"1대당 원가");
+  assert.equal(detail.getCell("A11").value,"1대당 원가 (부가세 포함)");
   assert.equal(workbook.getWorksheet("통합견적").getCell("B10").value,"완제품 모델 1종");
 });
 

@@ -1,5 +1,6 @@
 import { coreModelKeywords } from "./pricing.js";
 import { canonicalComponentCategory, inferredSpecificationGroup, isBareboneChassisText } from "./quote-structure.js";
+import { shoppingQueries } from "./spec-match.js";
 
 const HARDWARE_CATEGORIES = new Set(["CASE", "MAINBOARD", "CPU", "CPU 쿨러", "RAM", "M.2", "HDD", "POWER", "VGA"]);
 const ESSENTIAL_BOM_CATEGORIES = ["CASE", "MAINBOARD", "CPU", "CPU 쿨러", "RAM", "M.2", "POWER"];
@@ -62,6 +63,7 @@ function specifiedModel(requirement) {
       /\b(?:INTEL\s+)?XEON(?:\s+(?:PLATINUM|GOLD|SILVER|BRONZE|W|D|E))?\s+\d{4,5}[A-Z]?\b/i,
       /\b(?:AMD\s+)?EPYC(?:\s+\w+){0,2}\s+\d{4,5}[A-Z]*\b/i,
       /\b(?:INTEL\s+)?CORE\s+ULTRA\s+[3579]\s+(?:프로세서\s+)?\d{3}[A-Z]?\b/i,
+      /(?:(?:INTEL|인텔)\s*)?(?:(?:CORE|코어)\s*)?\bI[3579]\s*-\s*\d{4,5}[A-Z]{0,2}\b/i,
       /\b(?:AMD\s+)?RYZEN\s+(?:THREADRIPPER\s+PRO\s+)?[3579]\s+\d{4,5}[A-Z]*\b/i,
     ],
     VGA: [
@@ -161,6 +163,7 @@ function searchProfile(requirement) {
   ]);
   const queries = unique([
     exactModel,
+    ...shoppingQueries(requirement),
     `${category} ${requiredKeywords.slice(0, 7).join(" ")}`,
     `${category} ${compatibilityKeywords.join(" ")} ${requiredKeywords.slice(0, 5).join(" ")}`,
   ]);

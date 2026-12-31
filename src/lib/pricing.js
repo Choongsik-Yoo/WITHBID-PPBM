@@ -1,4 +1,5 @@
 import { evaluateCandidateCompatibility } from "./compatibility.js";
+import { evaluateSpecifications } from "./spec-match.js";
 
 const COLUMN_ALIASES = {
   category: ["구분", "분류", "category", "품목"],
@@ -74,6 +75,7 @@ export function rankCompanyPrices(items, query) {
       const candidateText = `${item.model} ${item.mpn} ${item.specification}`;
       const match = scoreModelMatch(requestedText, candidateText);
       const compatibility = evaluateCandidateCompatibility(query.requirement || query, item, query.compatibilityContext || {});
+      const spec = query.requirement ? evaluateSpecifications(query.requirement, item) : null;
       if (exactMpn) score += 120;
       if (exactModel) score += 100;
       else if (containedModel) score += 55;
@@ -85,8 +87,10 @@ export function rankCompanyPrices(items, query) {
       const minimumKeywordMatches = query.requirement?.derivedFromCompatibility
         ? Math.min(2, requiredKeywords.length)
         : requiredKeywords.length >= 4 ? 2 : 1;
-      const identityMatched = exactMpn || exactModel || containedModel || match.matchedKeywords.length >= minimumKeywordMatches;
-      return { ...item, matchScore: score, matchedKeywords:match.matchedKeywords, requiredKeywords, matchType:exactMpn || exactModel ? "exact" : match.matchType, identityMatched:identityMatched && (categoryCompatible || exactMpn), ...compatibility };
+      const specMatched = Boolean(spec?.specCoverage) && spec.specStatus !== "unmet" && spec.specCoverage >= 0.5;
+      if (specMatched) score += Math.round(spec.specCoverage * 40);
+      const identityMatched = exactMpn || exactModel || containedModel || specMatched || match.matchedKeywords.length >= minimumKeywordMatches;
+      return { ...item, matchScore: score, matchedKeywords:match.matchedKeywords, requiredKeywords, matchType:exactMpn || exactModel ? "exact" : match.matchType, identityMatched:identityMatched && spec?.specStatus !== "unmet" && (categoryCompatible || exactMpn), ...compatibility };
     })
     .filter((item) => item.identityMatched && item.matchScore > 0 && item.compatibilityStatus !== "incompatible")
     .sort((a, b) => b.matchScore - a.matchScore || (a.unitPrice ?? Infinity) - (b.unitPrice ?? Infinity));
@@ -106,7 +110,7 @@ export function buildExternalSearches(query) {
       sourceType: "guidecom",
       sourceName: "가이드컴",
       query: term,
-      searchUrl: `https://www.guidecom.co.kr/search.php?search_str=${encodeURIComponent(term)}`,
+      searchUrl: `https://www.guidecom.co.kr/search/?keyword=${encodeURIComponent(term)}`,
       status: "manual_verification_required",
     },
     {
@@ -134,7 +138,7 @@ export function coreModelKeywords(value) {
   for(const match of text.matchAll(/\bEPYC(?:\s+\w+){0,2}\s+(\d{4,5}[A-Z]*)\b/g)){add("EPYC");add(match[1]);}
   for(const match of text.matchAll(/\bRYZEN\s*([3579])\s+(\d{4,5}[A-Z]{0,3})\b/g)){add(`RYZEN${match[1]}`);add(match[2]);}
   for(const match of text.matchAll(/\b(D\d)\b/g))add(match[1]);
-  for(const match of text.matchAll(/\b(\d{1,2})\s*GB\b/g))add(`${match[1]}GB`);
+  for(const match of text.matchAll(/\b(\d{1,4})\s*GB\b/g))add(`${match[1]}GB`);
   for(const match of text.matchAll(/\b(\d+(?:\.\d+)?)\s*TB\b/g))add(`${match[1]}TB`);
   for(const match of text.matchAll(/\b(\d{3,4})\s*W\b/g))add(`${match[1]}W`);
   for(const match of text.matchAll(/\b(\d{2,3})\s*WH\b/g))add(`${match[1]}WH`);
@@ -152,6 +156,8 @@ export function coreModelKeywords(value) {
   for(const gen of text.matchAll(/PCIE\s*(?:GEN\s*)?([345])(?:\.0)?/g))add(`PCIE${gen[1]}`);
   for(const token of ["NVME","U.2","M.2","ECC","RDIMM","REGISTERED","REDUNDANT","RACKMOUNT","SATA","SAS","E-ATX","M-ATX","ATX"])if(text.includes(token.replace("-",""))||text.includes(token))add(token);
   for(const grade of ["TITANIUM","PLATINUM","GOLD","SILVER","BRONZE"])if(text.includes(grade))add(grade);
+  const corei=text.match(/(?:^|[^A-Z0-9])I([3579])(?![0-9])[-\s]*(?:\d{1,2}세대)?[-\s]*(\d{4,5}[A-Z]{0,2})?/);if(corei){add(`I${corei[1]}`);if(corei[2])add(corei[2]);}
+  const chipset=text.match(/(?:^|[^A-Z0-9])([ABHQWXZ]\d{3})(?!\d)/);if(chipset&&/메인보드|MAINBOARD|MOTHERBOARD|칩셋/.test(text))add(chipset[1]);
   const ultra=text.match(/ULTRA\s*([3579])\s+(?:프로세서\s+)?(\d{3}[A-Z]?)/);if(ultra){add(`ULTRA${ultra[1]}`);add(ultra[2]);}
   if(/\bDDR5\b/.test(text)&&!keywords.some(item=>item.startsWith("DDR5-")))add("DDR5");
   if(keywords.length<2)for(const token of text.match(/[A-Z0-9]+(?:-[A-Z0-9]+)*/g)||[])if(token.length>=3)add(token);
@@ -160,7 +166,7 @@ export function coreModelKeywords(value) {
 
 export function scoreModelMatch(requestedModel,matchedModel) {
   const required=coreModelKeywords(requestedModel); const candidate=coreModelKeywords(matchedModel);
-  const matched=required.filter(keyword=>candidate.includes(keyword));
+  const matched=required.filter(keyword=>candidate.includes(keyword)||(/^DDR[345]$/.test(keyword)&&candidate.some(item=>item.startsWith(`${keyword}-`))));
   const normalized=value=>String(value||"").toUpperCase().replace(/[^A-Z0-9가-힣]/g,"");
   const exact=normalized(requestedModel)===normalized(matchedModel);
   return {matchScore:exact?100:(required.length?Math.round(matched.length/required.length*100):0),matchedKeywords:matched,requiredKeywords:required,matchType:exact?"exact":matched.length?"keyword":"none"};

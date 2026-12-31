@@ -1,4 +1,5 @@
 import { canonicalComponentCategory, inferredSpecificationGroup } from "./quote-structure.js";
+import { largestFormFactor, supportedMemoryTypes, supportedSockets } from "./spec-match.js";
 
 export const COMPONENT_RESEARCH_ORDER = Object.freeze([
   "CPU",
@@ -66,7 +67,9 @@ function normalizedSocket(value) {
 }
 
 function memoryType(value) {
-  return String(value || "").toUpperCase().match(/\bDDR[345]\b/)?.[0] || null;
+  // CPU처럼 DDR4와 DDR5를 모두 지원하면 하나로 단정하지 않는다.
+  const types = supportedMemoryTypes(value);
+  return types.size === 1 ? [...types][0] : null;
 }
 
 function formFactor(value) {
@@ -110,6 +113,7 @@ function dimmRegistration(value) {
 
 function storageInterface(value) {
   const text = String(value || "").toUpperCase();
+  if (/\bM\.2\s*\/\s*U\.2|\bU\.2\s*\/\s*(?:M\.2|SATA)/.test(text)) return null;
   if (/\bU\.2\b/.test(text)) return "U.2";
   if (/\bM\.2\b/.test(text) && /\bNVME\b/.test(text)) return "M.2 NVME";
   if (/\bNVME\b/.test(text)) return "NVME";
@@ -235,13 +239,20 @@ export function evaluateCandidateCompatibility(requirement = {}, candidate = {},
   };
 
   if (category === "MAINBOARD") compare("CPU 소켓", context.cpuSocket, normalizedSocket(text));
-  if (category === "CPU 쿨러") compare("CPU 소켓", context.mainboardSocket || context.cpuSocket, normalizedSocket(text));
+  if (category === "CPU 쿨러") {
+    // 쿨러는 여러 소켓을 지원하므로 지원 목록에 필요한 소켓이 있는지 본다.
+    const expectedSocket = context.mainboardSocket || context.cpuSocket;
+    const sockets = supportedSockets(text);
+    compare("CPU 소켓", expectedSocket, sockets.has(expectedSocket) ? expectedSocket : [...sockets].join("/") || null);
+  }
   if (category === "RAM") compare("메모리 규격", context.memoryType, memoryType(text));
   if (category === "RAM" && /\bECC\b/i.test(required)) compare("ECC 지원", "ECC", memoryEcc(text));
   if (category === "RAM" && /\b(?:RDIMM|REGISTERED|REG\.?\s*DIMM)\b/i.test(required)) compare("메모리 모듈", "RDIMM", dimmRegistration(text));
   if (["M.2", "HDD"].includes(category)) {
     const expectedInterface = storageInterface(required);
-    if (expectedInterface) compare("저장장치 인터페이스", expectedInterface, storageInterface(text));
+    const actualInterface = storageInterface(text);
+    const sameNvme = expectedInterface === "NVME" && ["M.2 NVME", "U.2"].includes(actualInterface) || expectedInterface === "M.2 NVME" && actualInterface === "NVME";
+    if (expectedInterface) compare("저장장치 인터페이스", expectedInterface, sameNvme ? expectedInterface : actualInterface);
   }
   if (category === "POWER" && context.minimumPowerW) {
     checked += 1;
@@ -263,10 +274,10 @@ export function evaluateCandidateCompatibility(requirement = {}, candidate = {},
     }
   }
   if (category === "CASE") {
-    const requiredFactor = formFactor(required);
+    const requiredFactor = largestFormFactor(required);
     if (requiredFactor) {
       checked += 1;
-      const candidateFactor = formFactor(text);
+      const candidateFactor = largestFormFactor(text);
       if (!candidateFactor) notes.push(`필수 메인보드 장착 규격 확인 필요 (${requiredFactor})`);
       else if (!caseSupports(candidateFactor, requiredFactor)) { incompatible = true; notes.push(`필수 케이스 규격 불충족 (${candidateFactor}에 ${requiredFactor} 장착 불가)`); }
       else notes.push(`필수 케이스 규격 충족 (${candidateFactor})`);
@@ -274,7 +285,7 @@ export function evaluateCandidateCompatibility(requirement = {}, candidate = {},
   }
   if (category === "CASE" && context.mainboardFormFactor) {
     checked += 1;
-    const candidateFactor = formFactor(text);
+    const candidateFactor = largestFormFactor(text);
     if (!candidateFactor) notes.push(`메인보드 장착 규격 확인 필요 (${context.mainboardFormFactor})`);
     else if (!caseSupports(candidateFactor, context.mainboardFormFactor)) {
       incompatible = true;

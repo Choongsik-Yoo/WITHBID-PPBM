@@ -124,11 +124,11 @@ test("완제품은 제외하고 자사 단가표 후보를 우선 선택한다",
     rawRequirement(),
   ],uncertainties:[]}, blocks, {score:80,mode:"structured",reasons:[]});
   const plan = buildVerifiedQuotePlan(extraction, [
-    {requirementId:"REQ-CPU",model:"외부 후보",unitPrice:100000,source:"컴퓨존",matchScore:100,matchType:"exact"},
-    {requirementId:"REQ-CPU",model:"자사 후보",unitPrice:120000,source:"company_price_list",matchScore:80,matchType:"keyword"},
+    {requirementId:"REQ-CPU",model:"Intel Core Ultra 5 225 정품",unitPrice:100000,source:"컴퓨존",matchScore:100,matchType:"exact"},
+    {requirementId:"REQ-CPU",model:"Intel Core Ultra 5 225 (자사)",unitPrice:120000,source:"company_price_list",matchScore:80,matchType:"keyword"},
   ]);
   assert.deepEqual(plan.configuration.map((item) => item.category), ["CPU"]);
-  assert.equal(plan.configuration[0].selectedModel, "자사 후보");
+  assert.equal(plan.configuration[0].selectedModel, "Intel Core Ultra 5 225 (자사)");
   assert.equal(plan.configuration[0].unitPrice, 120000);
 });
 

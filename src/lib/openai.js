@@ -1,5 +1,6 @@
-import { priceSourcePriority, scoreModelMatch } from "./pricing.js";
-import { evaluateCandidateCompatibility } from "./compatibility.js";
+import { scoreModelMatch } from "./pricing.js";
+import { mergeCompatibility, rankCandidates } from "./candidate-selection.js";
+import { requiredSpecificationNames } from "./spec-match.js";
 import { buildBlockManifest } from "./document-analysis.js";
 
 const defaults = { extractionModel: "gpt-5.6-luna", analysisModel: "gpt-5.6-terra" };
@@ -95,20 +96,23 @@ const externalPriceSchema={
   name:"external_product_prices",
   value:{type:"object",additionalProperties:false,required:["products"],properties:{
     products:{type:"array",items:{type:"object",additionalProperties:false,
-      required:["category","requestedModel","matchedModel","specification","unitPrice","sourceName","sourceUrl","checkedAt","confidence","status","compatibilityStatus","compatibilityNotes"],
-      properties:{category:{type:"string"},requestedModel:{type:"string"},matchedModel:{type:["string","null"]},specification:{type:["string","null"]},unitPrice:{type:["number","null"]},sourceName:{type:["string","null"],enum:["컴퓨존","가이드컴","다나와","에누리","쿠팡","네이버쇼핑","11번가","G마켓","옥션","SSG","롯데ON","삼성전자","LG전자","HP","Dell","Lenovo","ASUS","HPE","Acer","MSI","Apple","제조사",null]},sourceUrl:{type:["string","null"]},checkedAt:{type:"string"},confidence:{type:"string",enum:["high","medium","low"]},status:{type:"string"},compatibilityStatus:{type:"string",enum:["compatible","review","incompatible"]},compatibilityNotes:{type:"array",items:{type:"string"}}}
+      required:["category","requestedModel","matchedModel","specification","unitPrice","sourceName","sourceUrl","checkedAt","confidence","status","compatibilityStatus","compatibilityNotes","attributes"],
+      properties:{category:{type:"string"},requestedModel:{type:"string"},matchedModel:{type:["string","null"]},specification:{type:["string","null"]},unitPrice:{type:["number","null"]},sourceName:{type:["string","null"],enum:["컴퓨존","가이드컴","다나와","에누리","쿠팡","네이버쇼핑","11번가","G마켓","옥션","SSG","롯데ON","삼성전자","LG전자","HP","Dell","Lenovo","ASUS","HPE","Acer","MSI","Apple","제조사",null]},sourceUrl:{type:["string","null"]},checkedAt:{type:"string"},confidence:{type:"string",enum:["high","medium","low"]},status:{type:"string"},compatibilityStatus:{type:"string",enum:["compatible","review","incompatible"]},compatibilityNotes:{type:"array",items:{type:"string"}},attributes:{type:"array",items:{type:"object",additionalProperties:false,required:["name","value"],properties:{name:{type:"string"},value:{type:"string"}}}}}
     }}
   }}
 };
 
 const externalPriceInstructions=`한국 PC 부품 가격 조사자다. 자사 단가표에서 찾지 못한 품목 하나를 조사한다.
-검색 우선순위는 1) 컴퓨존, 2) 가이드컴이다. 두 사이트 모두 판매 가능한 후보가 없을 때만 3) 다나와 가격비교를 사용한다.
+이번 요청에서 지정한 쇼핑몰 한 곳만 검색한다. 다른 쇼핑몰의 결과는 앱이 따로 모아 비교한다.
 전체 작업은 같은 사양 그룹 안에서 CPU → MAINBOARD → CPU 쿨러 → RAM → 기본 SSD(M.2) → 추가 HDD → 별도 VGA → POWER → CASE → 운영체제(O/S) → 그 외 순서로 호출된다. 현재 품목을 실제 판매모델로 확정된 선행 부품에 맞춘다. 선행 부품이 미확정이면 호환을 추정하지 말고 review로 기록한다.
-입력의 searchProfile.queries를 위에서부터 차례로 검색한다. exactModel이 있으면 정확 모델 상품을 가장 먼저 찾고, 없으면 requiredKeywords의 필수 규격이 많이 일치하는 대체모델을 최대 3개 반환한다. 한 요구사항에 서로 다른 용량/모델을 합쳐 반환하지 않는다. 제조사나 색상보다 칩셋·소켓·용량·속도·전력·효율등급을 우선한다.
+사람이 쇼핑몰 검색창을 쓰듯 searchProfile.queries의 짧은 검색어를 위에서부터 차례로 모두 검색하고, 나온 상품의 상세 페이지를 열어 규격을 읽는다. 결과가 적으면 제조사나 색상을 빼거나 용량·출력을 한 단계 올려 다시 검색한다.
+exactModel이 있으면 정확 모델을 가장 먼저 찾는다. 그다음 requiredSpecs를 채우는 상품을 서로 다른 모델로 최대 5개까지 반환한다. "이상" 조건은 더 높은 규격도 충족한다. 예: 512GB 이상에는 1TB, 600W 브론즈 이상에는 700W 골드가 맞고 500GB는 맞지 않는다. 조건을 모두 채우는 상품이 없으면 가장 가까운 상품을 그대로 반환하고 규격을 바꿔 적지 않는다.
+attributes에는 requiredSpecs의 name을 그대로 쓰고, value에는 상품 페이지에 적힌 실제 값을 단위까지 적는다. 요구값을 베껴 적지 않으며, 페이지에서 찾지 못한 항목은 "확인 불가"로 적는다. 충족 여부는 앱이 계산한다. specification에도 페이지에 적힌 주요 규격을 단위와 함께 적는다.
+한 요구사항에 서로 다른 용량/모델을 합쳐 반환하지 않는다.
 핵심 키워드 예: 마이크로닉스 Classic II 850W 80PLUS GOLD는 850W·80PLUS·GOLD, RTX 5060 GAMING DUO D7 8GB는 RTX5060·D7·8GB, DDR5 PC5-48000 16GB는 DDR5-48000·16GB, Ultra 5 225는 Ultra5·225다.
 입력의 compatibilityContext에는 같은 사양 그룹에서 앞서 선정한 CPU·메인보드·그래픽카드 등의 정보가 있다. CPU 소켓, 메모리 DDR 규격, CPU 쿨러 소켓, 그래픽카드 권장 출력, 메인보드와 케이스 폼팩터를 대조한다. 불일치 후보는 compatibilityStatus를 incompatible로 기록하고 선정 후보로 추천하지 않는다. 확인할 정보가 부족하면 review로 표시한다.
 POWER 품목에 정격 출력(W)이 원문에 명시되지 않았으면, 구성된 CPU와 VGA(그래픽카드)의 공식 최대 소비전력(TDP/PL2)을 각각 검색해 확인하고 메인보드·메모리·저장장치·쿨러 등 나머지 구성 요소의 통상 소비전력을 더한 뒤 20~30% 이상의 여유율을 적용해 필요한 정격 출력을 계산한다. 계산한 용량 이상이면서 80PLUS 인증을 받은 실제 판매 중인 파워서플라이를 선정하고, status에 CPU/VGA 소비전력과 계산한 총 필요 용량을 구체적인 숫자로 기록한다.
-각 부품의 필수조건을 하나라도 확인하지 못하면 compatible로 기록하지 않는다. 키워드 일부만 일치하는 상품을 실제 선정모델처럼 반환하지 않는다.
+각 부품의 필수조건을 하나라도 확인하지 못하면 compatible로 기록하지 않는다. 중고·리퍼·품절·단종·가격문의 상품과 카드·쿠폰 할인가는 제외하고, 별도 조건 없는 판매가를 기록한다.
 직접 상품 페이지에 표시된 현재 판매가격과 상품 상세 URL만 기록한다. 다나와는 prod.danawa.com/info/ 형식의 pcode가 있는 상품 상세 링크와 가격만 허용한다. 검색결과·카테고리·블로그 링크는 기록하지 않는다. 동일 제품 여러 개가 한 구성에 필요해도 unitPrice는 1개 가격이다.`;
 
 const completeProductPriceInstructions=`현재 품목은 부품 조립 견적이 아니라 노트북·서버·워크스테이션·모니터·브랜드 데스크톱 중 하나의 완제품 한 대다. 서로 다른 판매 모델의 사양이나 가격을 조합하지 말고, 단일 완제품 모델의 제조사 모델명·구성 SKU로 모든 필수 조건을 검증한다.
@@ -124,7 +128,7 @@ function isDirectProductUrl(value) {
     if(url.protocol!=="https:")return false;
     const host=url.hostname.toLowerCase();
     if(host==="www.compuzone.co.kr"||host==="compuzone.co.kr")return /\/product\//i.test(url.pathname);
-    if(host==="www.guidecom.co.kr"||host==="guidecom.co.kr")return !/\/search/i.test(url.pathname);
+    if(host==="www.guidecom.co.kr"||host==="guidecom.co.kr")return url.pathname!=="/"&&!/\/search|\/list/i.test(url.pathname);
     if(host==="prod.danawa.com")return /^\/info\//i.test(url.pathname)&&Boolean(url.searchParams.get("pcode"));
     if(host.endsWith("coupang.com"))return /^\/vp\/products\//i.test(url.pathname);
     if(host==="search.shopping.naver.com")return /^\/catalog\/\d+/i.test(url.pathname);
@@ -151,54 +155,62 @@ function isDirectProductUrl(value) {
   } catch { return false; }
 }
 
-function mergeCompatibility(requirement,item) {
-  const local=evaluateCandidateCompatibility(requirement,item,requirement.compatibilityContext||{});
-  const aiStatus=item.compatibilityStatus||"review";
-  const compatibilityStatus=local.compatibilityStatus==="incompatible"||aiStatus==="incompatible"
-    ? "incompatible"
-    : local.compatibilityStatus==="compatible"||aiStatus==="compatible" ? "compatible" : "review";
-  return {...local,compatibilityStatus,compatibilityNotes:[...new Set([...(item.compatibilityNotes||[]),...(local.compatibilityNotes||[])])]};
+const COMPONENT_SITES=[
+  {name:"컴퓨존",domains:["compuzone.co.kr"]},
+  {name:"가이드컴",domains:["guidecom.co.kr"]},
+  {name:"다나와",domains:["danawa.com"]},
+];
+
+// 상품 후보를 모아 통과(candidates)와 탈락(rejected)으로 나눈다. 탈락 상품도 사유와 함께 견적서의 후보 비교에 쓴다.
+export async function researchExternalPrices({settings,requirement,fetchImpl=fetch}) {
+  const completeProduct=requirement.productSearchMode==="complete_product";
+  const requested=[requirement.searchProfile?.exactModel,requirement.model,...(requirement.searchProfile?.requiredKeywords||[]),...(requirement.searchKeywords||[])].filter(Boolean).join(" ");
+  const input=JSON.stringify({...requirement,requiredSpecs:requiredSpecificationNames(requirement)});
+  const searchSites=async(allowedDomains,phase)=>{
+    const response=await fetchImpl("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${settings.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:settings.extractionModel||defaults.extractionModel,reasoning:{effort:"medium"},tools:[{type:"web_search",filters:{allowed_domains:allowedDomains}}],tool_choice:"required",include:["web_search_call.action.sources"],instructions:`${externalPriceInstructions}\n${completeProduct ? completeProductPriceInstructions : ""}\n이번 검색 단계: ${phase}`,input,store:false,text:{format:{type:"json_schema",name:externalPriceSchema.name,strict:true,schema:externalPriceSchema.value}}})});
+    const payload=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(payload.error?.message||`외부 가격 검색 오류 (${response.status})`);
+    return JSON.parse(responseText(payload)).products
+      .filter(item=>isDirectProductUrl(item.sourceUrl)&&(!completeProduct||item.confidence!=="low"))
+      .map(item=>{
+        const candidateText=[item.matchedModel,item.specification].filter(Boolean).join(" ");
+        const directMatch=scoreModelMatch(requirement.model,candidateText);
+        const match=directMatch.matchType==="exact"?directMatch:scoreModelMatch(requested,candidateText);
+        return {...item,requirementId:requirement.id,specificationGroup:requirement.specificationGroup,unitQuantity:requirement.unitQuantity,systemQuantity:requirement.systemQuantity,priceRole:requirement.priceRole,...match,...mergeCompatibility(requirement,item)};
+      });
+  };
+  const split=products=>{const {selectable,rejected}=rankCandidates(requirement,products);return{candidates:selectable,rejected};};
+
+  if(!completeProduct){
+    // 세 쇼핑몰을 함께 조사한 뒤 비교한다. 한 곳이 실패해도 나머지 결과로 진행한다.
+    const searchAll=async(note)=>{
+      const settled=await Promise.allSettled(COMPONENT_SITES.map(site=>searchSites(site.domains,`${site.name}에서만 검색한다. ${note}`).then(items=>items.filter(item=>item.sourceName===site.name))));
+      if(settled.every(item=>item.status==="rejected"))throw settled[0].reason;
+      return {products:settled.flatMap(item=>item.status==="fulfilled"?item.value:[]),failedSites:settled.flatMap((item,index)=>item.status==="rejected"?[COMPONENT_SITES[index].name]:[])};
+    };
+    const first=await searchAll("");
+    const result=split(first.products);
+    if(result.candidates.length)return {...result,failedSites:first.failedSites};
+    const reasons=result.rejected.slice(0,4).map(item=>`${item.matchedModel}: ${item.rejectionReasons.join(", ")}`).join(" / ");
+    const second=await searchAll(`앞 검색에서 조건을 모두 채운 상품을 찾지 못했다. ${reasons?`탈락한 상품과 이유: ${reasons}. `:""}검색어를 더 넓게 바꾸고 한 단계 높은 규격까지 찾아본다.`).catch(()=>({products:[],failedSites:COMPONENT_SITES.map(site=>site.name)}));
+    return {...split([...first.products,...second.products]),failedSites:[...new Set([...first.failedSites,...second.failedSites])]};
+  }
+
+  const all=[];
+  const stage=async(domains,phase,names,{allowMissingPrice=false}={})=>{
+    const products=(await searchSites(domains,phase)).filter(item=>names.has(item.sourceName)&&(allowMissingPrice||Number(item.unitPrice)>0));
+    all.push(...products);
+    return split(products).candidates.length>0;
+  };
+  const found=await stage(["compuzone.co.kr","guidecom.co.kr"],"컴퓨존과 가이드컴만 검색한다.",new Set(["컴퓨존","가이드컴"]))
+    ||await stage(["danawa.com","enuri.com","coupang.com","naver.com","11st.co.kr","gmarket.co.kr","auction.co.kr","ssg.com","lotteon.com"],"앞 단계에 적합한 완제품이 없었다. 쿠팡·네이버쇼핑·G마켓·11번가·다나와·에누리를 포함한 국내 가격비교·온라인 쇼핑몰에서 단일 완제품 모델을 검색한다.",new Set(["다나와","에누리","쿠팡","네이버쇼핑","11번가","G마켓","옥션","SSG","롯데ON"]));
+  if(!found)await stage(["samsung.com","lge.co.kr","hp.com","dell.com","lenovo.com","asus.com","hpe.com","acer.com","msi.com","apple.com"],"판매몰에서 적합한 완제품을 찾지 못했다. 제조사 공식 제품 상세에서 모델·구성을 확인하고 공개 가격이 없으면 구성견적 필요로 기록한다.",new Set(["삼성전자","LG전자","HP","Dell","Lenovo","ASUS","HPE","Acer","MSI","Apple","제조사"]),{allowMissingPrice:true});
+  return {...split(all),failedSites:[]};
 }
 
 export async function findExternalPrices({settings,requirements,fetchImpl=fetch}) {
-  if(!requirements.length)return [];
-  const searchOne=async requirement=>{
-    const completeProduct=requirement.productSearchMode==="complete_product";
-    const requested=[requirement.searchProfile?.exactModel,requirement.model,...(requirement.searchProfile?.requiredKeywords||[]),...(requirement.searchKeywords||[])].filter(Boolean).join(" ");
-    const searchSites=async(allowedDomains,phase,{allowMissingPrice=false}={})=>{
-      const response=await fetchImpl("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:`Bearer ${settings.apiKey}`,"Content-Type":"application/json"},body:JSON.stringify({model:settings.extractionModel||defaults.extractionModel,reasoning:{effort:"low"},tools:[{type:"web_search",filters:{allowed_domains:allowedDomains}}],tool_choice:"required",include:["web_search_call.action.sources"],instructions:`${externalPriceInstructions}\n${completeProduct ? completeProductPriceInstructions : ""}\n이번 검색 단계: ${phase}`,input:JSON.stringify(requirement),store:false,text:{format:{type:"json_schema",name:externalPriceSchema.name,strict:true,schema:externalPriceSchema.value}}})});
-      const payload=await response.json().catch(()=>({}));
-      if(!response.ok)throw new Error(payload.error?.message||`외부 가격 검색 오류 (${response.status})`);
-      return JSON.parse(responseText(payload)).products
-        .map(item=>{
-          const candidateText=[item.matchedModel,item.specification].filter(Boolean).join(" ");
-          const directMatch=scoreModelMatch(requirement.model,candidateText);
-          const keywordMatch=scoreModelMatch(requested,candidateText);
-          const match=directMatch.matchType==="exact"?directMatch:keywordMatch;
-          return {...item,requirementId:requirement.id,specificationGroup:requirement.specificationGroup,unitQuantity:requirement.unitQuantity,systemQuantity:requirement.systemQuantity,priceRole:requirement.priceRole,...match,...mergeCompatibility(requirement,item)};
-        })
-        .filter(item=>item.compatibilityStatus!=="incompatible"&&(completeProduct
-          ? Boolean(item.matchedModel)&&item.confidence!=="low"&&(item.matchType==="exact"||item.matchScore>=85)
-          : item.matchType==="exact"||item.matchScore>=({CPU:80,MAINBOARD:80,VGA:85,POWER:75,CASE:75,"운영체제(O/S)":80}[requirement.category]??70)))
-        .filter(item=>isDirectProductUrl(item.sourceUrl)&&(Number(item.unitPrice)>0||(completeProduct&&allowMissingPrice)))
-        .sort((a,b)=>b.matchScore-a.matchScore||priceSourcePriority(a.sourceName)-priceSourcePriority(b.sourceName)||(Number(a.unitPrice)||Infinity)-(Number(b.unitPrice)||Infinity))
-        .slice(0,3);
-    };
-    const primary=(await searchSites(["compuzone.co.kr","guidecom.co.kr"],"컴퓨존과 가이드컴만 검색한다."))
-      .filter(item=>item.sourceName==="컴퓨존"||item.sourceName==="가이드컴");
-    if(primary.length)return primary;
-    if(!completeProduct)return (await searchSites(["danawa.com"],"앞 단계에 판매 가능한 후보가 없었다. 다나와 가격비교만 검색한다."))
-      .filter(item=>item.sourceName==="다나와");
-    const marketplaceNames=new Set(["다나와","에누리","쿠팡","네이버쇼핑","11번가","G마켓","옥션","SSG","롯데ON"]);
-    const marketplace=await searchSites(["danawa.com","enuri.com","coupang.com","naver.com","11st.co.kr","gmarket.co.kr","auction.co.kr","ssg.com","lotteon.com"],"앞 단계에 적합한 완제품이 없었다. 쿠팡·네이버쇼핑·G마켓·11번가·다나와·에누리를 포함한 국내 가격비교·온라인 쇼핑몰에서 단일 완제품 모델을 검색한다.");
-    const marketplaceProducts=marketplace.filter(item=>marketplaceNames.has(item.sourceName));
-    if(marketplaceProducts.length)return marketplaceProducts;
-    const manufacturerNames=new Set(["삼성전자","LG전자","HP","Dell","Lenovo","ASUS","HPE","Acer","MSI","Apple","제조사"]);
-    return (await searchSites(["samsung.com","lge.co.kr","hp.com","dell.com","lenovo.com","asus.com","hpe.com","acer.com","msi.com","apple.com"],"판매몰에서 적합한 완제품을 찾지 못했다. 제조사 공식 제품 상세에서 모델·구성을 확인하고 공개 가격이 없으면 구성견적 필요로 기록한다.",{allowMissingPrice:true}))
-      .filter(item=>manufacturerNames.has(item.sourceName));
-  };
   const products=[];
-  for(const requirement of requirements)products.push(...await searchOne(requirement));
+  for(const requirement of requirements)products.push(...(await researchExternalPrices({settings,requirement,fetchImpl})).candidates);
   return products;
 }
 

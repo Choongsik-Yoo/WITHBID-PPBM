@@ -8,7 +8,8 @@ import { parsePriceList } from "./lib/price-list.js";
 import { buildExternalSearches, rankCompanyPrices } from "./lib/pricing.js";
 import { archiveNoticeFolder, createNotice, ensureNoticeFolder, restoreArchivedNoticeFolder, updateNoticeDetails } from "./lib/notices.js";
 import { buildOpalBundle } from "./lib/opal.js";
-import { analyzeBid, extractNotice, findExternalPrices, redactSettings, reportToMarkdown } from "./lib/openai.js";
+import { analyzeBid, extractNotice, redactSettings, reportToMarkdown, researchExternalPrices } from "./lib/openai.js";
+import { rankCandidates } from "./lib/candidate-selection.js";
 import { inferredSpecificationGroup, isPriceableRequirement } from "./lib/quote-structure.js";
 import { extractNoticeNumber, fetchNoticePage } from "./lib/web-source.js";
 import { attachmentName, attachmentUrl, fetchG2bNotice, g2bNoticeMetadata, g2bToText, parseG2bLink } from "./lib/g2b.js";
@@ -386,23 +387,24 @@ const server = http.createServer(async (request, response) => {
           currentCandidates.push(...companyMatches.map(item=>({requirementId:requirement.id,requirement,model:item.model,specification:item.specification,unitPrice:item.unitPrice,matchScore:item.matchScore,matchType:item.matchType,matchedKeywords:item.matchedKeywords,source:"company_price_list",sourceUrl:null,stock:item.stock,checkedAt:state.priceList.importedAt,compatibilityStatus:item.compatibilityStatus,compatibilityNotes:item.compatibilityNotes,status:`자사 단가표 · ${item.matchType==="exact"?"정확 모델":"핵심사양 후보"} · 호환성 ${item.compatibilityStatus==="compatible"?"확인":"검토 필요"}`})));
         }
         const exactModelRequired=Boolean(requirement.searchProfile?.exactModel||requirement.specifiedModel);
-        const needsExternalSearch=!companyMatches.length||(exactModelRequired&&!companyMatches.some((item)=>item.matchType==="exact"));
+        const usableCompanyMatches=rankCandidates(requirement,currentCandidates).selectable;
+        const needsExternalSearch=!usableCompanyMatches.length||(exactModelRequired&&!usableCompanyMatches.some((item)=>item.matchType==="exact"));
         if(needsExternalSearch){
           updateProgress(activeJobId,percent,requirement.productSearchMode==="complete_product"?"완제품 모델 검색":"외부 가격 검색",requirement.productSearchMode==="complete_product"
             ? `${group}: 컴퓨존·가이드컴 → 쿠팡·네이버·G마켓·11번가·다나와·에누리 → 제조사 순으로 완제품을 확인합니다.`
-            : `${group} · ${requirement.category}: 컴퓨존 → 가이드컴을 확인하고, 없으면 다나와까지 검색합니다.`);
-          const found=await findExternalPrices({settings,requirements:[{id:requirement.id,category:requirement.category,model:requirement.searchProfile?.exactModel||requirement.condition,condition:requirement.condition,searchKeywords:requirement.searchKeywords,searchProfile:requirement.searchProfile,constraints:requirement.constraints,quantity:requirement.quantity,specificationGroup:group,unitQuantity:requirement.unitQuantity,systemQuantity:requirement.systemQuantity,priceRole:requirement.priceRole,productSearchMode:requirement.productSearchMode,completeProductType:requirement.completeProductType,componentRequirementIds:requirement.componentRequirementIds,derivedFromCompatibility:requirement.derivedFromCompatibility,compatibilityContext}]});
+            : `${group} · ${requirement.category}: 컴퓨존·가이드컴·다나와를 모두 검색해 규격과 가격을 비교합니다.`);
+          const research=await researchExternalPrices({settings,requirement:{id:requirement.id,category:requirement.category,model:requirement.searchProfile?.exactModel||requirement.condition,condition:requirement.condition,searchKeywords:requirement.searchKeywords,searchProfile:requirement.searchProfile,constraints:requirement.constraints,quantity:requirement.quantity,specificationGroup:group,unitQuantity:requirement.unitQuantity,systemQuantity:requirement.systemQuantity,priceRole:requirement.priceRole,productSearchMode:requirement.productSearchMode,completeProductType:requirement.completeProductType,componentRequirementIds:requirement.componentRequirementIds,derivedFromCompatibility:requirement.derivedFromCompatibility,evidence:requirement.evidence,specifiedModel:requirement.specifiedModel,compatibilityContext}});
+          const found=[...research.candidates.slice(0,5),...research.rejected.slice(0,5)];
+          if(research.failedSites.length)extraction.uncertainties.push(`${group} ${requirement.category}: ${research.failedSites.join("·")} 검색에 실패해 나머지 쇼핑몰만 비교했습니다.`);
           externalPrices.push(...found);
-          currentCandidates.push(...found.map(item=>({requirementId:item.requirementId,requirement,model:item.matchedModel,specification:item.specification,unitPrice:item.unitPrice,source:item.sourceName,sourceUrl:item.sourceUrl,stock:"웹 판매 페이지 확인",checkedAt:item.checkedAt,confidence:item.confidence,matchScore:item.matchScore,matchedKeywords:item.matchedKeywords,matchType:item.matchType,compatibilityStatus:item.compatibilityStatus,compatibilityNotes:item.compatibilityNotes,status:requirement.productSearchMode==="complete_product"
-            ? `단일 완제품 모델 · 일치도 ${item.matchScore}% · 요구사양 ${item.compatibilityStatus==="compatible"?"충족 확인":"최종 검토 필요"} · ${item.status}`
-            : `${item.matchType==="exact"?"동일모델":"대체모델 후보"} · 일치도 ${item.matchScore}% · 호환성 ${item.compatibilityStatus==="compatible"?"확인":"검토 필요"} · ${item.status}`})));
+          currentCandidates.push(...found.map(item=>({requirementId:item.requirementId,requirement,model:item.matchedModel,specification:item.specification,attributes:item.attributes,unitPrice:item.unitPrice,source:item.sourceName,sourceUrl:item.sourceUrl,stock:"웹 판매 페이지 확인",checkedAt:item.checkedAt,confidence:item.confidence,matchScore:item.matchScore,matchedKeywords:item.matchedKeywords,matchType:item.matchType,compatibilityStatus:item.compatibilityStatus,compatibilityNotes:item.compatibilityNotes,status:requirement.productSearchMode==="complete_product"
+            ? `단일 완제품 모델 · ${item.specChecks.length?`규격 ${item.specMet}/${item.specChecks.length} 충족 확인`:`일치도 ${item.matchScore}%`} · 요구사양 ${item.compatibilityStatus==="compatible"?"충족 확인":"최종 검토 필요"} · ${item.status}`
+            : `${item.exactModel?"동일모델":"대체모델 후보"} · ${item.specChecks.length?`규격 ${item.specMet}/${item.specChecks.length} 충족 확인`:`일치도 ${item.matchScore}%`} · 호환성 ${item.compatibilityStatus==="compatible"?"확인":"검토 필요"} · ${item.status}`})));
         }
         priceCandidates.push(...currentCandidates);
         // 실제 판매 후보를 찾지 못한 요구문장을 선정 부품처럼 호환성 문맥에 넣지 않는다.
         // 선행 부품이 미확정이면 후속 부품은 호환성 검토 상태로 남아야 한다.
-        const compatibilitySelection=[...currentCandidates]
-          .filter((candidate)=>candidate.compatibilityStatus!=="incompatible"&&(candidate.matchType==="exact"||Number(candidate.matchScore)>=70))
-          .sort((left,right)=>Number(right.matchType==="exact")-Number(left.matchType==="exact")||Number(right.compatibilityStatus==="compatible")-Number(left.compatibilityStatus==="compatible")||Number(right.matchScore)-Number(left.matchScore))[0];
+        const compatibilitySelection=rankCandidates(requirement,currentCandidates).selectable[0];
         selectedByGroup.set(group,compatibilitySelection?[...selectedParts,compatibilitySelection]:selectedParts);
       }
       await writeJson(path.join(base,"05_가격근거","가격조사결과.json"),{researchOrder:["제조사·모델 지정 완제품 우선(노트북·서버·워크스테이션·모니터)",...COMPONENT_RESEARCH_ORDER],sourcePriority:["company_price_list","컴퓨존","가이드컴","쿠팡","네이버쇼핑","G마켓","11번가","다나와","에누리","기타 온라인 쇼핑몰","제조사 공식 페이지"],companyPriceList:priceCandidates.filter(item=>item.source==="company_price_list"),externalPrices,completeProductStrategy:extraction.completeProductStrategy||[],compatibilityContexts:Object.fromEntries([...selectedByGroup].map(([group,items])=>[group,buildCompatibilityContext(items,group)])),checkedAt:new Date().toISOString()});
